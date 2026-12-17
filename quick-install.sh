@@ -24,11 +24,24 @@ BUILDER_SHA256="f13fec714dd4c8f9a60174543e5c894f94b12dbdc9516b60ac1816b44169de2c
 EXPECTED_EXE_SHA256="3d90e7c516fa450ca002e5031e62c0f66b404590f33e6cc9793b0da4fffbfd0f"
 STEAM_CE_SHA256="08759a5516f9837920ea504436236bbab89d0826a8e4d04ff106345177b5345d"
 LEGACY_1070_SHA256="ab21c0d90d2ca1c697785aca9dcf44635e1f8d48aa0df1d737e9190bddf0cb4c"
+# Rockstar Games Launcher Complete Edition (v1.2.0.43) exes: the packed
+# original, and the unpacked variant seen in some third-party repacks
+# (identical after the first ~1MB .text stub). ce_to_1080.patch was made
+# from the Steam CE exe, so applying it to these produces an exe ~6.5MB
+# different from true v1.0.8.0, which the Builder rejects (SHA-256
+# mismatch, no VS_VERSIONINFO). For these, extract the clean v1.0.8.0 exe
+# from Rockstar's official Title Update 8 installer instead (see step 3).
+ROCKSTAR_CE_SHA256="f2139278a370493cc99993b6bad4e033fe161dfb3a1b65e11bb87da4f188242d"
+ROCKSTAR_CE_PACKED_SHA256="b5a5f574209031de7aafd3b9944784c22ae3ec3031b283927fea1917ed558fab"
+PATCH8_URL="https://updates.rockstargames.com/patches/gtaiv/GTA_IV_EFIGS_PATCH_8.exe"
+# SHA-256 of the Patch 8 installer itself (also the hash the Liberty
+# Builder expects for its Complete Edition --patch path).
+PATCH8_SHA256="0e12b0cc45b9716fabd9b48305cf93329044dc977684d358a1e4b8fbf7356219"
 
 DL="$HOME/Downloads"
 APP_NAME="Grand Theft Auto IV"
 VOLNAME="$APP_NAME"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo "")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-quick-install.sh}")" 2>/dev/null && pwd || echo "")"
 
 STEAM_SRCS=(
 	"$HOME/Library/Application Support/Steam/steamapps/common/Grand Theft Auto IV/GTAIV"
@@ -334,6 +347,7 @@ GDATA="$APP/Contents/Resources/GameData"
 
 # Verify GTAIV.exe checksum and auto-apply clean 1.0.8.0 patch if needed
 PATCHED_EXE=""
+NEED_PATCH8_EXE=no
 EXE_SHA="$(shasum -a 256 "$ASSET_SRC/GTAIV.exe" | awk '{print $1}')"
 if [ "$EXE_SHA" = "$EXPECTED_EXE_SHA256" ]; then
 	ok "Detected clean Rockstar v1.0.8.0 executable (SHA-256: $EXPECTED_EXE_SHA256)"
@@ -354,6 +368,10 @@ elif [ "$EXE_SHA" = "$STEAM_CE_SHA256" ]; then
 	PATCHED_SHA="$(shasum -a 256 "$PATCHED_EXE" | awk '{print $1}')"
 	[ "$PATCHED_SHA" = "$EXPECTED_EXE_SHA256" ] || die "Compatibility patch verification failed (got $PATCHED_SHA, expected $EXPECTED_EXE_SHA256)"
 	ok "Prepared clean v1.0.8.0 executable (SHA-256: $EXPECTED_EXE_SHA256)"
+elif [ "$EXE_SHA" = "$ROCKSTAR_CE_SHA256" ] || [ "$EXE_SHA" = "$ROCKSTAR_CE_PACKED_SHA256" ]; then
+	printf '\n%s⚠ Notice:%s Rockstar Complete Edition (v1.2.0.x) detected\n' "$GOLD" "$RESET"
+	printf '  %sThe Steam CE delta patch does not apply cleanly to this build; extracting the clean v1.0.8.0 exe from Rockstar Title Update 8 in step 3...%s\n' "$CYAN" "$RESET"
+	NEED_PATCH8_EXE=yes
 elif [ "$EXE_SHA" = "$LEGACY_1070_SHA256" ]; then
 	die "detected GTA IV v1.0.7.0 (SHA-256: $EXE_SHA)" \
 		"macIV requires official Rockstar version 1.0.8.0." \
@@ -363,7 +381,7 @@ elif [ "$EXE_SHA" = "$LEGACY_1070_SHA256" ]; then
 		"  • If you have a retail/standalone copy: Update to v1.0.8.0 using Rockstar's official Title Update 8 (GTAIV_Patch_8.exe)."
 else
 	die "unrecognized GTAIV.exe version (SHA-256: $EXE_SHA)" \
-		"macIV requires clean Rockstar v1.0.8.0 or vanilla Steam Complete Edition (v1.2.0.x)." \
+		"macIV requires clean Rockstar v1.0.8.0, vanilla Steam Complete Edition (v1.2.0.x), or Rockstar Complete Edition (v1.2.0.x)." \
 		"If your copy was modified by third-party downgraders or cracks, please restore vanilla files."
 fi
 
@@ -410,6 +428,44 @@ fi
 # Clean up all AppleDouble resource fork metadata from the builder kit (fixes "unsealed contents present in bundle root" during codesigning)
 find "$BUILDER_DIR/extracted" -name "._*" -delete 2>/dev/null || true
 xattr -cr "$BUILDER_DIR/extracted" 2>/dev/null || true
+
+# Rockstar Complete Edition: extract the clean v1.0.8.0 exe from Rockstar's
+# official Title Update 8 installer with the builder kit's bundled 7zz (the
+# same extraction the Builder's own Complete Edition --patch path performs).
+# The installer is cached in /tmp/maciv_patch8 and verified by SHA-256.
+if [ "$NEED_PATCH8_EXE" = yes ]; then
+	PATCH8_DIR="/tmp/maciv_patch8"
+	mkdir -p "$PATCH8_DIR"
+	PATCH8_INSTALLER="$PATCH8_DIR/GTA_IV_EFIGS_PATCH_8.exe"
+	PATCH8_CACHED_SHA=""
+	if [ -f "$PATCH8_INSTALLER" ]; then
+		PATCH8_CACHED_SHA="$(shasum -a 256 "$PATCH8_INSTALLER" | awk '{print $1}')"
+	fi
+	if [ "$PATCH8_CACHED_SHA" != "$PATCH8_SHA256" ]; then
+		PATCH8_TMP="$PATCH8_INSTALLER.tmp.$$"
+		run_task "Downloading Rockstar Title Update 8 (Patch 8)" \
+			curl -fsSL --retry 3 -o "$PATCH8_TMP" "$PATCH8_URL" \
+			|| die "failed to download the Patch 8 installer from $PATCH8_URL"
+		[ "$(shasum -a 256 "$PATCH8_TMP" | awk '{print $1}')" = "$PATCH8_SHA256" ] \
+			|| die "Patch 8 installer SHA-256 mismatch (expected $PATCH8_SHA256)"
+		mv -f "$PATCH8_TMP" "$PATCH8_INSTALLER"
+	fi
+	SEVENZIP="$BUILDER_APP/Contents/Resources/7zz"
+	[ -x "$SEVENZIP" ] || die "bundled 7zz not found in the Builder kit ($SEVENZIP)"
+	PATCH8_OUT="$TMP/patch8-extract"
+	mkdir -p "$PATCH8_OUT"
+	if ! "$SEVENZIP" e -y -o"$PATCH8_OUT" "$PATCH8_INSTALLER" '$0/GTAIV.exe' >"$TMP/patch8-extract.log" 2>&1; then
+		cat "$TMP/patch8-extract.log" >&2 || true
+		die "failed to extract GTAIV.exe from the Patch 8 installer"
+	fi
+	PATCHED_EXE="$PATCH8_OUT/GTAIV.exe"
+	[ -f "$PATCHED_EXE" ] || die "Patch 8 did not yield GTAIV.exe ($PATCHED_EXE)"
+	chmod +x "$PATCHED_EXE"
+	PATCHED_SHA="$(shasum -a 256 "$PATCHED_EXE" | awk '{print $1}')"
+	[ "$PATCHED_SHA" = "$EXPECTED_EXE_SHA256" ] \
+		|| die "Patch 8 extraction verification failed (got $PATCHED_SHA, expected $EXPECTED_EXE_SHA256)"
+	ok "Prepared clean v1.0.8.0 executable from Patch 8 (SHA-256: $EXPECTED_EXE_SHA256)"
+fi
 
 # Ensure Contents/MacOS exists in the template bundle so Builder's post-link packaging does not fail
 mkdir -p "$BUILDER_APP/Contents/Resources/kit/app/Liberty Pro Max.app/Contents/MacOS"
